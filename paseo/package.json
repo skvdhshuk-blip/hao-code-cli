@@ -1,0 +1,16 @@
+{
+  "name": "hao-code-provider",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.20.3",
+    "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "@getpaseo/plugin": {
+      "i18next": "26.3.4"
+    }
+  }
+}

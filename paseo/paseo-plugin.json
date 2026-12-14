@@ -1,0 +1,7 @@
+{
+  "id": "hao-code-provider",
+  "name": "Hao Code",
+  "requirements": {
+    "paseo": ">=0.20.3"
+  }
+}

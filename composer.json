@@ -1,0 +1,42 @@
+{
+    "$schema": "https://getcomposer.org/schema.json",
+    "name": "sk-wang/hao-code-cli",
+    "description": "Hao Code for the terminal and ACP clients such as Paseo.",
+    "type": "project",
+    "homepage": "https://github.com/skvdhshuk-blip/hao-code-cli",
+    "support": {
+        "issues": "https://github.com/skvdhshuk-blip/hao-code-cli/issues",
+        "source": "https://github.com/skvdhshuk-blip/hao-code-cli"
+    },
+    "license": "MIT",
+    "require": {
+        "php": ">=8.4.1 <9.0",
+        "ext-mbstring": "*",
+        "league/commonmark": "^2.9",
+        "revolt/event-loop": "^1.0",
+        "sk-wang/hao-agent-core": "^0.2",
+        "sk-wang/hao-ai": "^0.2.1",
+        "sk-wang/hao-code": "^2.2",
+        "symfony/tui": "~8.2.1",
+        "tempest/highlight": "^2.16"
+    },
+    "autoload": {
+        "psr-4": {
+            "HaoCodeCli\\": "src/"
+        }
+    },
+    "bin": ["bin/hao"],
+    "scripts": {
+        "test": "@php tests/run.php",
+        "lint": "php -l bin/hao && find bin src tests -name '*.php' -print0 | xargs -0 -n1 php -l"
+    },
+    "config": {
+        "sort-packages": true,
+        "platform": {
+            "php": "8.4.1"
+        },
+        "allow-plugins": {
+            "php-http/discovery": false
+        }
+    }
+}

@@ -1,0 +1,6 @@
+/vendor/
+/.haocode/
+/.env
+/.idea/
+/.DS_Store
+/paseo/node_modules/
