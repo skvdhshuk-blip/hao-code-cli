@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "1f57b540886107928f8f569b54e385bd",
+    "content-hash": "6afeae882f7b854e1973966933a1f03f",
     "packages": [
         {
             "name": "brick/math",
@@ -2000,16 +2000,16 @@
         },
         {
             "name": "sk-wang/hao-code",
-            "version": "v2.2.0",
+            "version": "v2.2.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/skvdhshuk-blip/hao-code.git",
-                "reference": "18b1586ead3f084ec8ad57f2fece2ebaf4de54b3"
+                "reference": "83bfb4594f0f757a871eea8826fb84530910e559"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/skvdhshuk-blip/hao-code/zipball/18b1586ead3f084ec8ad57f2fece2ebaf4de54b3",
-                "reference": "18b1586ead3f084ec8ad57f2fece2ebaf4de54b3",
+                "url": "https://api.github.com/repos/skvdhshuk-blip/hao-code/zipball/83bfb4594f0f757a871eea8826fb84530910e559",
+                "reference": "83bfb4594f0f757a871eea8826fb84530910e559",
                 "shasum": ""
             },
             "require": {
@@ -2067,7 +2067,7 @@
                 "issues": "https://github.com/skvdhshuk-blip/hao-code/issues",
                 "source": "https://github.com/skvdhshuk-blip/hao-code"
             },
-            "time": "2026-12-14T14:09:04+00:00"
+            "time": "2026-12-15T13:20:21+00:00"
         },
         {
             "name": "swaggest/json-diff",
