@@ -24,7 +24,7 @@ final class Server
 
     private const COMMANDS = [
         'doctor' => 'Check the model environment offline without showing credentials',
-        'goal' => 'Run a task with one extra model self-review',
+        'goal' => 'Keep working toward a goal, re-checking while tools make progress',
         'context' => 'Show token usage for the previous turn',
         'model' => 'Show the selected model',
         'permission' => 'Show the current permission mode',
@@ -236,7 +236,7 @@ final class Server
         $text = $input['text'];
         $local = match ($input['images'] ? '' : trim($text)) {
             '/doctor' => $this->options->diagnostics($session->model),
-            '/goal' => 'Usage: /goal <task to complete and self-review>',
+            '/goal' => 'Usage: /goal <task to complete and verify>',
             '/context' => $session->summary(),
             '/permission' => $session->mode.' · '.Options::MODES[$session->mode],
             '/model' => $session->model,
