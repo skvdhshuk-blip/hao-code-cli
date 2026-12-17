@@ -107,7 +107,7 @@ final class Menu
                 ['Plan', '只开放读取和搜索工具', 'plan'],
                 ['Full access', '自动编辑和执行命令', 'full'],
             ],
-            'model' => array_values(array_map(fn ($m) => [$m, $session->options->provider, $m],
+            'model' => array_values(array_map(fn ($m) => [$m, $session->options->connection($m)['provider'], $m],
                 array_unique([$session->model, ...$session->options->models()]))),
             'confirm' => [['取消', '保留当前模式', ''], ['允许', '仅当前会话', 'full']],
             'resume' => array_map(fn ($s) => [$s['title'], date('m-d H:i', strtotime($s['updatedAt'])), $s['sessionId']],

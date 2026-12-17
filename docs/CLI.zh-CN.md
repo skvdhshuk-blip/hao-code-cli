@@ -102,10 +102,29 @@ hao exec -c "如果要备份会话，需要保留哪些文件？"
 | `-m`、`--model` 或 `HAOCODE_MODEL` | 指定模型 ID。用户配置中的模型只对匹配的提供商生效 |
 | `HAOCODE_MODELS` | 用英文逗号分隔，向终端和 ACP 的模型菜单添加选项 |
 | `HAOCODE_API_BASE_URL` | 为 Anthropic、OpenAI 或兼容网关指定可信的 API 根地址 |
+| `config.json` 中的 `models` | 可选的模型级 `provider`、`base_url` 和 `api_key_env`，用于在同一个模型菜单里混用多个接口 |
 
 未指定提供商时，CLI 依次检查 Anthropic、OpenAI 和 DeepSeek 的环境密钥，找不到时默认选择 Anthropic。Anthropic、OpenAI 和 DeepSeek 的默认模型分别是 `claude-sonnet-4-6`、`gpt-5.4` 和 `deepseek-flash`。使用同一提供商续聊时，可以用 `--model` 覆盖会话记录的模型。
 
 使用 Chat Completions 兼容网关时，把 `HAOCODE_API_BASE_URL` 设为网关根地址，`OPENAI_API_KEY` 设为该网关签发的密钥，运行 `hao --provider openai_chat --model 模型ID`。客户端会追加 `/v1/chat/completions`。Anthropic 和 OpenAI Responses 分别追加 `/v1/messages` 和 `/v1/responses`。
+
+把网关模型和其他模型并列时，可以在 `config.json` 的 `models` 里为每个模型指定接口、地址和密钥变量：
+
+```json
+{
+  "provider": "openai_chat",
+  "model": "DeepSeek-Flash",
+  "models": {
+    "gpt-6.1-sol": {
+      "provider": "openai",
+      "base_url": "https://gateway.example",
+      "api_key_env": "GATEWAY_API_KEY"
+    }
+  }
+}
+```
+
+没有单独条目的模型继续使用 `HAOCODE_PROVIDER`、`HAOCODE_API_BASE_URL` 和当前提供商默认的密钥变量。`api_key_env` 只写环境变量名，不要写密钥本身。
 
 `deepseek` 固定直连 `https://api.deepseek.com`。Flash 支持文字和图片，`deepseek-v4-pro` 支持文字。这个预设默认开启思考，可用 `HAOCODE_THINKING=false` 关闭。
 

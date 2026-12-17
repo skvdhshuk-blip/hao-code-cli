@@ -7,7 +7,6 @@ namespace HaoCodeCli\Runtime;
 use HaoAgent\Core\Agent;
 use HaoAgent\Core\Bridge\HaoAiModel;
 use HaoAi\Client;
-use HaoAi\Model\DeepSeek;
 use HaoCode\Sdk\AbortController;
 use HaoCode\Sdk\HaoCode;
 use HaoCode\Sdk\HaoCodeConfig;
@@ -61,7 +60,7 @@ final class Worker
     {
         $mode = $request['mode'];
         $provider = $request['provider'];
-        $keyName = Credentials::variable($provider);
+        $keyName = ModelConnection::variable($provider, $request['apiKeyEnv'] ?? null);
         $key = getenv($keyName) ?: null;
         if ($provider === 'deepseek' && !$key && $request['deepseekKeychain']) {
             $key = $this->keychainKey = Credentials::deepSeekKey();
@@ -101,8 +100,10 @@ final class Worker
             apiKey: $key,
             model: $request['model'],
             // Workspace settings must not redirect an environment credential.
-            baseUrl: $provider === 'deepseek' ? DeepSeek::BASE_URL
-                : (getenv('HAOCODE_API_BASE_URL') ?: ($provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com')),
+            baseUrl: ModelConnection::baseUrl(
+                $provider,
+                $request['baseUrl'] ?? (getenv('HAOCODE_API_BASE_URL') ?: null),
+            ),
             cwd: $request['cwd'],
             maxTurns: $request['maxTurns'],
             goal: $goal,
@@ -204,7 +205,10 @@ final class Worker
         $agent = new Agent(
             model: new HaoAiModel(new Client(
                 provider: $request['provider'], model: $request['model'], apiKey: $key,
-                baseUrl: $request['provider'] === 'deepseek' ? DeepSeek::BASE_URL : (getenv('HAOCODE_API_BASE_URL') ?: null),
+                baseUrl: ModelConnection::baseUrl(
+                    $request['provider'],
+                    $request['baseUrl'] ?? (getenv('HAOCODE_API_BASE_URL') ?: null),
+                ),
                 thinkingEnabled: $request['provider'] === 'deepseek' && getenv('HAOCODE_THINKING') !== false
                     ? filter_var(getenv('HAOCODE_THINKING'), FILTER_VALIDATE_BOOL) : null,
                 thinkingBudget: (int) (getenv('HAOCODE_THINKING_BUDGET') ?: 10000),

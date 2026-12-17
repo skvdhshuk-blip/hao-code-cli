@@ -40,10 +40,13 @@ final class Run
         foreach ($this->pipes as $pipe) {
             stream_set_blocking($pipe, false);
         }
+        $connection = $options->connection($session->model);
         $this->send([
             'cwd' => $session->cwd, 'sdkId' => $session->sdkId, 'prompt' => $session->prompt($prompt), 'images' => $images,
             'snapshot' => $session->snapshot,
-            'provider' => $options->provider, 'model' => $session->model,
+            'provider' => $connection['provider'], 'model' => $session->model,
+            'baseUrl' => $connection['base_url'],
+            'apiKeyEnv' => $connection['api_key_env'],
             'deepseekKeychain' => $options->deepseekKeychain,
             'maxTurns' => $options->maxTurns, 'mode' => $session->mode,
         ]);

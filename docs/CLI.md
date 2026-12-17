@@ -139,6 +139,7 @@ this file. To use OpenAI Responses by default, save a profile like this.
 | `-m`, `--model` or `HAOCODE_MODEL` | Select a model ID. Saved model preferences apply only to the matching provider |
 | `HAOCODE_MODELS` | Comma-separated IDs to add to the terminal and ACP model menus |
 | `HAOCODE_API_BASE_URL` | Trusted API root for Anthropic, OpenAI or a compatible gateway |
+| `models` in `config.json` | Optional per-model `provider`, `base_url` and `api_key_env` for mixing providers in one model menu |
 
 With no provider preference, the first available key wins in the order
 Anthropic, OpenAI, DeepSeek. The fallback is Anthropic. The CLI defaults to
@@ -151,6 +152,27 @@ For a Chat Completions gateway, set `HAOCODE_API_BASE_URL` to its root and
 `hao --provider openai_chat --model MODEL_ID`. The client appends
 `/v1/chat/completions`. The other API paths are `/v1/messages` for Anthropic
 and `/v1/responses` for OpenAI Responses.
+
+List gateway models together with your other models and route each one to its
+own API and key variable:
+
+```json
+{
+  "provider": "openai_chat",
+  "model": "DeepSeek-Flash",
+  "models": {
+    "gpt-6.1-sol": {
+      "provider": "openai",
+      "base_url": "https://gateway.example",
+      "api_key_env": "GATEWAY_API_KEY"
+    }
+  }
+}
+```
+
+Models without an entry keep using `HAOCODE_PROVIDER`, `HAOCODE_API_BASE_URL`
+and that provider's usual key variable. Keep `api_key_env` as a variable name
+and set its value in the process environment.
 
 The `deepseek` preset always uses `https://api.deepseek.com`. Flash accepts
 images and text, while `deepseek-v4-pro` accepts text. Thinking is on by

@@ -6,6 +6,7 @@ namespace HaoCodeCli;
 
 use HaoAi\Model\DeepSeek;
 use HaoCodeCli\Runtime\Credentials;
+use HaoCodeCli\Runtime\ModelConnection;
 use HaoCodeCli\Runtime\Session;
 
 final class Options
@@ -24,6 +25,8 @@ final class Options
     public bool $explicitMode = false;
     public bool $lightweight = false;
     public readonly bool $deepseekKeychain;
+    /** @var array<string, array{provider: string|null, base_url: string|null, api_key_env: string|null}> */
+    private array $modelConnections = [];
 
     public function __construct(array $argv)
     {
@@ -41,6 +44,7 @@ final class Options
             (bool) getenv('DEEPSEEK_API_KEY') => 'deepseek',
             default => 'anthropic',
         });
+        $this->modelConnections = $this->loadModelConnections($config);
         if (in_array($argv[0] ?? '', ['exec', 'acp', 'chat', 'paseo', 'doctor', 'help', 'version'], true)) {
             $this->command = array_shift($argv);
         }
@@ -119,6 +123,10 @@ final class Options
             'deepseek' => DeepSeek::FLASH,
             default => 'gpt-5.4',
         });
+        $connectionProvider = $this->modelConnections[$this->model]['provider'] ?? null;
+        if ($connectionProvider !== null && !in_array($connectionProvider, ['anthropic', 'openai', 'openai_chat', 'deepseek'], true)) {
+            throw new \InvalidArgumentException("Unsupported provider for model {$this->model}: {$connectionProvider}");
+        }
         if (!isset(self::MODES[$this->mode])) {
             throw new \InvalidArgumentException('Use ask, auto, full or plan.');
         }
@@ -134,28 +142,55 @@ final class Options
         'full' => 'Allow edits and shell commands without confirmation',
     ];
 
-    public function keyName(): string
+    public function keyName(?string $model = null): string
     {
-        return Credentials::variable($this->provider);
+        $connection = $this->connection($model);
+
+        return ModelConnection::variable($connection['provider'], $connection['api_key_env']);
     }
 
-    public function hasKey(): bool
+    public function hasKey(?string $model = null): bool
     {
-        return (bool) getenv($this->keyName()) || ($this->deepseekKeychain && Credentials::hasDeepSeekKey());
+        $connection = $this->connection($model);
+
+        return (bool) getenv($this->keyName($model))
+            || ($connection['provider'] === 'deepseek' && $this->deepseekKeychain && Credentials::hasDeepSeekKey());
     }
 
     public function diagnostics(?string $model = null): string
     {
-        $key = $this->keyName();
+        $connection = $this->connection($model);
+        $key = $this->keyName($model);
+        $baseUrl = $connection['base_url'] ?? getenv('HAOCODE_API_BASE_URL') ?: null;
+
         return implode("\n", [
             'Hao Code CLI '.Application::VERSION.' · PHP '.PHP_VERSION,
-            $this->provider.' · '.($model ?? $this->model),
-            $key.'  '.(getenv($key) ? '已设置' : ($this->hasKey() ? 'macOS 钥匙串' : '未设置')),
-            $this->provider === 'deepseek' ? 'DeepSeek  '.DeepSeek::BASE_URL
-                : 'HAOCODE_API_BASE_URL  '.(getenv('HAOCODE_API_BASE_URL') ? '自定义地址' : '默认地址'),
+            $connection['provider'].' · '.($model ?? $this->model),
+            $key.'  '.(getenv($key) ? '已设置' : ($this->hasKey($model) ? 'macOS 钥匙串' : '未设置')),
+            $connection['provider'] === 'deepseek' ? 'DeepSeek  '.DeepSeek::BASE_URL
+                : 'HAOCODE_API_BASE_URL  '.($baseUrl !== null ? '自定义地址' : '默认地址'),
             'proc_open  '.(function_exists('proc_open') ? '可用' : '不可用'),
             '仅检查本机配置，未向模型发送请求。',
         ]);
+    }
+
+    /**
+     * Provider settings resolved from a per-model user config entry, falling back
+     * to the active provider, HAOCODE_API_BASE_URL, and the provider's key env.
+     *
+     * @return array{provider: string, base_url: string|null, api_key_env: string|null}
+     */
+    public function connection(?string $model = null): array
+    {
+        $model ??= $this->model;
+        $entry = $this->modelConnections[$model] ?? ['provider' => null, 'base_url' => null, 'api_key_env' => null];
+        $provider = $entry['provider'] ?? $this->provider;
+
+        return [
+            'provider' => $provider,
+            'base_url' => $entry['base_url'] ?? (getenv('HAOCODE_API_BASE_URL') ?: null),
+            'api_key_env' => $entry['api_key_env'],
+        ];
     }
 
     public function image(string $name): string
@@ -173,7 +208,30 @@ final class Options
         return array_values(array_unique(array_filter([
             $this->model,
             ...($this->provider === 'deepseek' ? [DeepSeek::FLASH, DeepSeek::PRO] : []),
-            ...array_map('trim', explode(',', getenv('HAOCODE_MODELS') ?: '')),
+            ...array_map(static fn (string $model): string => trim($model), explode(',', getenv('HAOCODE_MODELS') ?: '')),
+            ...array_keys($this->modelConnections),
         ])));
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     * @return array<string, array{provider: string|null, base_url: string|null, api_key_env: string|null}>
+     */
+    private function loadModelConnections(array $config): array
+    {
+        $raw = $config['models'] ?? $config['model_connections'] ?? $config['modelConnections'] ?? [];
+        if (!is_array($raw)) {
+            return [];
+        }
+
+        $connections = [];
+        foreach ($raw as $model => $values) {
+            if (!is_string($model) || trim($model) === '' || !is_array($values)) {
+                continue;
+            }
+            $connections[trim($model)] = ModelConnection::normalize($values);
+        }
+
+        return $connections;
     }
 }

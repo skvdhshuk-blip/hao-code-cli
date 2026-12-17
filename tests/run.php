@@ -168,6 +168,28 @@ try {
     $override = new Options(['--provider', 'openai']);
     check(!$override->deepseekKeychain && $override->keyName() === 'OPENAI_API_KEY', 'Provider override isolates credentials');
     echo "OK  DeepSeek · Flash default, Pro model, isolated credentials\n";
+    putenv('HAOCODE_MODELS=gpt-6.1-sol,gpt-6.3-astra');
+    putenv('OAUTH_GATEWAY_KEY=gateway-fixture');
+    file_put_contents($root.'/settings/config.json', json_encode([
+        'provider' => 'deepseek',
+        'deepseekKeychain' => true,
+        'models' => [
+            'gpt-6.1-sol' => ['provider' => 'openai', 'base_url' => 'https://gateway.example', 'api_key_env' => 'OAUTH_GATEWAY_KEY'],
+            'gpt-6.3-astra' => ['provider' => 'openai', 'baseUrl' => 'https://gateway.example', 'apiKeyEnv' => 'OAUTH_GATEWAY_KEY'],
+        ],
+    ], JSON_THROW_ON_ERROR));
+    $routed = new Options(['acp']);
+    check($routed->models() === ['deepseek-flash', 'deepseek-v4-pro', 'gpt-6.1-sol', 'gpt-6.3-astra'], 'Model list merges configured connections');
+    $connection = $routed->connection('gpt-6.1-sol');
+    check($connection['provider'] === 'openai' && $connection['base_url'] === 'https://gateway.example'
+        && $connection['api_key_env'] === 'OAUTH_GATEWAY_KEY' && $routed->keyName('gpt-6.1-sol') === 'OAUTH_GATEWAY_KEY',
+        'Model connection resolves its own provider, endpoint and key env');
+    check($routed->connection('deepseek-flash')['provider'] === 'deepseek'
+        && $routed->keyName('deepseek-flash') === 'DEEPSEEK_API_KEY',
+        'Unconfigured model falls back to the active provider');
+    putenv('HAOCODE_MODELS');
+    putenv('OAUTH_GATEWAY_KEY');
+    echo "OK  Models · per-model provider, endpoint and key env\n";
     terminal($workspace);
     $socket = stream_socket_server('tcp://127.0.0.1:0');
     $address = stream_socket_get_name($socket, false);

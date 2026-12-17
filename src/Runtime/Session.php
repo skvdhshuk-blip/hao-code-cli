@@ -118,7 +118,9 @@ final class Session
         $session->cost = $data['cost'];
         $session->title = $data['title'];
         $session->updated = $data['updatedAt'];
-        if (!$options->explicitModel && $options->provider === $data['provider']) {
+        $providerMatches = $options->provider === $data['provider']
+            || $options->connection($data['model'])['provider'] === $options->provider;
+        if (!$options->explicitModel && $providerMatches) {
             $session->model = $data['model'];
         }
         // Reopening an old full-access session must never grant permissions.
@@ -213,7 +215,7 @@ final class Session
             'sessionId' => $this->id, 'cwd' => $this->cwd, 'title' => $this->title,
             'updatedAt' => $this->updated, 'sdkId' => $this->sdkId, 'history' => $this->history,
             'snapshot' => $this->snapshot,
-            'model' => $this->model, 'provider' => $this->options->provider, 'mode' => $this->mode,
+            'model' => $this->model, 'provider' => $this->options->connection($this->model)['provider'], 'mode' => $this->mode,
             'usage' => $this->usage, 'cost' => $this->cost,
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
         $path = self::directory().'/'.$this->id.'.json';
