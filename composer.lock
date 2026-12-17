@@ -1949,16 +1949,16 @@
         },
         {
             "name": "sk-wang/hao-ai",
-            "version": "v0.2.1",
+            "version": "v0.2.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/skvdhshuk-blip/hao-ai.git",
-                "reference": "86d7136cbad43d2452b823f259289e2a0fef38f1"
+                "reference": "fa4c0da80b89ebfb881b84ac6719cb6646e8a401"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/skvdhshuk-blip/hao-ai/zipball/86d7136cbad43d2452b823f259289e2a0fef38f1",
-                "reference": "86d7136cbad43d2452b823f259289e2a0fef38f1",
+                "url": "https://api.github.com/repos/skvdhshuk-blip/hao-ai/zipball/fa4c0da80b89ebfb881b84ac6719cb6646e8a401",
+                "reference": "fa4c0da80b89ebfb881b84ac6719cb6646e8a401",
                 "shasum": ""
             },
             "require": {
@@ -1996,7 +1996,7 @@
                 "issues": "https://github.com/skvdhshuk-blip/hao-ai/issues",
                 "source": "https://github.com/skvdhshuk-blip/hao-ai"
             },
-            "time": "2026-12-14T14:01:22+00:00"
+            "time": "2026-12-17T07:11:25+00:00"
         },
         {
             "name": "sk-wang/hao-code",
