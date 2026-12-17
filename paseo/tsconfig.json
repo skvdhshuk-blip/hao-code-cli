@@ -7,5 +7,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["index.server.ts"]
+  "include": ["index.server.ts", "node-builtins.d.ts"]
 }

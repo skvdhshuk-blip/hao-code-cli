@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "85270319488a90c5e0f8a8deb0e1cce5",
+    "content-hash": "b3525473a36ac6dd104019d2b4b37fdb",
     "packages": [
         {
             "name": "brick/math",
@@ -1949,16 +1949,16 @@
         },
         {
             "name": "sk-wang/hao-ai",
-            "version": "v0.2.2",
+            "version": "v0.2.3",
             "source": {
                 "type": "git",
                 "url": "https://github.com/skvdhshuk-blip/hao-ai.git",
-                "reference": "fa4c0da80b89ebfb881b84ac6719cb6646e8a401"
+                "reference": "e33baf81a2b3d47863914bf713d7fc2462be24c7"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/skvdhshuk-blip/hao-ai/zipball/fa4c0da80b89ebfb881b84ac6719cb6646e8a401",
-                "reference": "fa4c0da80b89ebfb881b84ac6719cb6646e8a401",
+                "url": "https://api.github.com/repos/skvdhshuk-blip/hao-ai/zipball/e33baf81a2b3d47863914bf713d7fc2462be24c7",
+                "reference": "e33baf81a2b3d47863914bf713d7fc2462be24c7",
                 "shasum": ""
             },
             "require": {
@@ -1996,20 +1996,20 @@
                 "issues": "https://github.com/skvdhshuk-blip/hao-ai/issues",
                 "source": "https://github.com/skvdhshuk-blip/hao-ai"
             },
-            "time": "2026-12-17T07:11:25+00:00"
+            "time": "2026-12-17T16:33:22+00:00"
         },
         {
             "name": "sk-wang/hao-code",
-            "version": "v2.2.2",
+            "version": "v2.3.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/skvdhshuk-blip/hao-code.git",
-                "reference": "e7884c0fabf6049a749cb234e4b157883e0058c2"
+                "reference": "899d3222307274fb6285d3db3f96723c149692a1"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/skvdhshuk-blip/hao-code/zipball/e7884c0fabf6049a749cb234e4b157883e0058c2",
-                "reference": "e7884c0fabf6049a749cb234e4b157883e0058c2",
+                "url": "https://api.github.com/repos/skvdhshuk-blip/hao-code/zipball/899d3222307274fb6285d3db3f96723c149692a1",
+                "reference": "899d3222307274fb6285d3db3f96723c149692a1",
                 "shasum": ""
             },
             "require": {
@@ -2020,7 +2020,7 @@
                 "open-telemetry/sem-conv": "^1.0",
                 "php": "^8.1",
                 "sk-wang/hao-agent-core": "^0.1.0 || ^0.2.0",
-                "sk-wang/hao-ai": "^0.2.2",
+                "sk-wang/hao-ai": "^0.2.3",
                 "swaggest/json-schema": "^0.12.43",
                 "symfony/clock": "^6.4 || ^7.0 || ^8.0",
                 "symfony/http-client": "^6.4 || ^7.0 || ^8.0",
@@ -2067,7 +2067,7 @@
                 "issues": "https://github.com/skvdhshuk-blip/hao-code/issues",
                 "source": "https://github.com/skvdhshuk-blip/hao-code"
             },
-            "time": "2026-12-17T11:31:03+00:00"
+            "time": "2026-12-17T16:37:22+00:00"
         },
         {
             "name": "swaggest/json-diff",

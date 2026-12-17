@@ -11,6 +11,10 @@ final class Session
     public string $id;
     public string $model;
     public string $mode;
+    public string $thinking = 'default';
+    public ?string $systemPrompt = null;
+    /** @var array<string, array<string, mixed>> */
+    public array $mcpServers = [];
     public ?string $sdkId = null;
     public ?string $snapshot = null;
     public string $title = '';
@@ -119,9 +123,13 @@ final class Session
         $session->title = $data['title'];
         $session->updated = $data['updatedAt'];
         $providerMatches = $options->provider === $data['provider']
-            || $options->connection($data['model'])['provider'] === $options->provider;
+            || $options->connection($data['model'])['provider'] === $data['provider'];
         if (!$options->explicitModel && $providerMatches) {
             $session->model = $data['model'];
+        }
+        $savedThinking = $data['thinking'] ?? null;
+        if (is_string($savedThinking) && isset(Options::THINKING_LEVELS[$savedThinking])) {
+            $session->thinking = $savedThinking;
         }
         // Reopening an old full-access session must never grant permissions.
         if (!$options->explicitMode && $data['mode'] === 'plan') {
@@ -189,20 +197,65 @@ final class Session
                 return;
             case 'user':
                 if ($this->title === '') {
-                    $this->title = mb_substr(trim(preg_replace('/\s+/u', ' ', $event['text'])), 0, 74);
+                    $this->title = self::sanitizeTitle((string) ($event['text'] ?? ''));
                 }
                 break;
-            case 'text':
+            case 'text': case 'thinking':
                 $last = array_key_last($this->history);
-                if ($last !== null && $this->history[$last]['type'] === 'text') {
+                if ($last !== null && $this->history[$last]['type'] === $event['type']) {
                     $this->history[$last]['text'] .= $event['text'];
                     return;
                 }
                 break;
-            case 'tool_start': case 'tool_result': case 'cancelled': case 'error': break;
+            case 'tool_start': case 'tool_result': break;
+            case 'cancelled': case 'error':
+                $this->closeOpenTools();
+                break;
             default: return;
         }
         $this->history[] = $event;
+    }
+
+    public static function sanitizeTitle(string $text): string
+    {
+        if (preg_match('~<chat-history-summary\b[^>]*>.*?</chat-history-summary>~si', $text)) {
+            $after = trim((string) preg_replace('~<chat-history-summary\b[^>]*>.*?</chat-history-summary>~si', ' ', $text));
+            if ($after !== '') {
+                $text = $after;
+            } elseif (preg_match_all('~^\s*User:\s*(.+)$~mi', $text, $matches) && !empty($matches[1])) {
+                $text = (string) end($matches[1]);
+            }
+        }
+        $text = (string) preg_replace('~</?[a-z][a-z0-9_-]*(?:\s+[^>]*)?>~i', ' ', $text);
+        $text = (string) preg_replace('~\[\{\s*"(?:name|path|filename|mimeType|type)"[^]]*\}\]~s', ' ', $text);
+        $text = (string) preg_replace('#\bBearer\s+[A-Za-z0-9._~+/-]+=*#i', '[redacted]', $text);
+        $text = (string) preg_replace('~\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?\b~', '[redacted]', $text);
+        $text = (string) preg_replace('~\b(?:sk|cr)[-_][A-Za-z0-9_-]{12,}\b~', '[redacted]', $text);
+        $clean = trim((string) preg_replace('/\s+/u', ' ', $text));
+
+        return $clean !== '' ? mb_substr($clean, 0, 74) : 'New session';
+    }
+
+    private function closeOpenTools(): void
+    {
+        $open = [];
+        foreach ($this->history as $item) {
+            if (($item['type'] ?? '') === 'tool_start' && isset($item['id'])) {
+                $open[(string) $item['id']] = (string) ($item['name'] ?? 'tool');
+            } elseif (($item['type'] ?? '') === 'tool_result' && isset($item['id'])) {
+                unset($open[(string) $item['id']]);
+            }
+        }
+        foreach ($open as $id => $name) {
+            $this->history[] = [
+                'type' => 'tool_result',
+                'id' => $id,
+                'name' => $name,
+                'output' => 'Interrupted.',
+                'error' => true,
+                'ms' => null,
+            ];
+        }
     }
 
     public function save(): void
@@ -216,6 +269,7 @@ final class Session
             'updatedAt' => $this->updated, 'sdkId' => $this->sdkId, 'history' => $this->history,
             'snapshot' => $this->snapshot,
             'model' => $this->model, 'provider' => $this->options->connection($this->model)['provider'], 'mode' => $this->mode,
+            'thinking' => $this->thinking,
             'usage' => $this->usage, 'cost' => $this->cost,
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
         $path = self::directory().'/'.$this->id.'.json';

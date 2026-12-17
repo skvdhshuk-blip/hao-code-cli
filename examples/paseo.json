@@ -8,10 +8,7 @@
                 "command": [
                     "/absolute/path/to/hao-code-cli/bin/hao",
                     "acp"
-                ],
-                "options": {
-                    "supportsMcpServers": false
-                }
+                ]
             }
         }
     }

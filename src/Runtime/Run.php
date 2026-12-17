@@ -14,11 +14,17 @@ final class Run
     private array $pipes = [];
     private string $outgoing = '';
     private string $incoming = '';
+    private string $stderr = '';
     private ?float $cancelledAt = null;
+    private ?float $exitedAt = null;
+    private ?int $exitCode = null;
+    private float $lastSavedAt = 0.0;
     private ?array $terminal = null;
     private ?string $watcher = null;
     private ?string $pending = null;
     private bool $hasOutput = false;
+    private const STDERR_MAX_BYTES = 8192;
+    private const SAVE_INTERVAL_SECONDS = 2.0;
 
     /** @param \Closure(array):void $receive */
     public function __construct(
@@ -31,10 +37,14 @@ final class Run
         $options = $session->options;
         $this->process = proc_open(
             [PHP_BINARY, '-d', 'display_errors=stderr', __DIR__.'/../../bin/worker.php'],
-            [0 => ['pipe', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w'], 3 => ['pipe', 'w']],
+            [0 => ['pipe', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['pipe', 'w'], 3 => ['pipe', 'w']],
             $this->pipes, $session->cwd,
         );
         if (!is_resource($this->process)) {
+            if ($this->lock) {
+                fclose($this->lock);
+                $this->lock = null;
+            }
             throw new \RuntimeException('Unable to start the PHP worker.');
         }
         foreach ($this->pipes as $pipe) {
@@ -47,8 +57,16 @@ final class Run
             'provider' => $connection['provider'], 'model' => $session->model,
             'baseUrl' => $connection['base_url'],
             'apiKeyEnv' => $connection['api_key_env'],
+            'contextWindow' => $connection['context_window'],
+            'maxTokens' => $connection['max_tokens'],
+            'modelThinking' => $connection['thinking'],
+            'thinking' => $session->thinking,
+            'systemPrompt' => $session->systemPrompt,
+            'mcpServers' => $session->mcpServers,
             'deepseekKeychain' => $options->deepseekKeychain,
-            'maxTurns' => $options->maxTurns, 'mode' => $session->mode,
+            'maxTurns' => $options->maxTurns,
+            'explicitMaxTurns' => $options->explicitMaxTurns,
+            'mode' => $session->mode,
         ]);
         $this->watcher = EventLoop::repeat(0.016, $this->pump(...));
         $this->deliver(['type' => 'user', 'text' => $prompt.($images ? "\n[".count($images).' image(s)]' : '')]);
@@ -90,20 +108,39 @@ final class Run
             $bytes = @fwrite($this->pipes[0], $this->outgoing);
             $this->outgoing = $bytes === false ? '' : substr($this->outgoing, $bytes);
         }
-        $this->incoming .= stream_get_contents($this->pipes[3], 262144);
+        $this->drainStderr();
+        $readBytes = 0;
+        while ($readBytes < 4_194_304 && is_resource($this->pipes[3])) {
+            $chunk = @fread($this->pipes[3], 262144);
+            if (!is_string($chunk) || $chunk === '') {
+                break;
+            }
+            $this->incoming .= $chunk;
+            $readBytes += strlen($chunk);
+        }
         $offset = 0;
         while (($end = strpos($this->incoming, "\n", $offset)) !== false) {
-            $event = json_decode(substr($this->incoming, $offset, $end - $offset), true, 512, JSON_THROW_ON_ERROR);
+            try {
+                $event = json_decode(substr($this->incoming, $offset, $end - $offset), true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException $e) {
+                $this->terminal = ['type' => 'error', 'text' => 'Malformed worker event: '.$e->getMessage()];
+                $this->kill(proc_get_status($this->process));
+                $this->finish();
+                return;
+            }
             $offset = $end + 1;
+            if (!is_array($event) || !isset($event['type'])) {
+                continue;
+            }
+            if (in_array($event['type'], ['result', 'error'], true)) {
+                $this->terminal = $event;
+                continue;
+            }
             if ($this->cancelledAt !== null) {
                 continue;
             }
             if ($event['type'] === 'snapshot') {
                 $this->session->snapshot = $event['data'];
-                continue;
-            }
-            if (in_array($event['type'], ['result', 'error'], true)) {
-                $this->terminal = $event;
                 continue;
             }
             if ($event['type'] === 'approval') {
@@ -116,17 +153,75 @@ final class Run
         }
         $this->incoming = substr($this->incoming, $offset);
         $status = proc_get_status($this->process);
+        if (!$status['running'] && $this->exitedAt === null) {
+            $this->exitedAt = microtime(true);
+            $this->exitCode = !empty($status['signaled'])
+                ? 128 + (int) ($status['termsig'] ?? 0)
+                : (int) ($status['exitcode'] ?? -1);
+        }
         if ($this->cancelledAt !== null && microtime(true) - $this->cancelledAt > 0.8) {
             $this->kill($status);
-        } elseif ($status['running'] || !feof($this->pipes[3])) {
+        } elseif ($status['running']) {
+            return;
+        } elseif (!feof($this->pipes[3]) && $readBytes > 0) {
+            return;
+        } elseif (!feof($this->pipes[3]) && $this->terminal === null && $this->exitedAt !== null && microtime(true) - $this->exitedAt < 0.1) {
             return;
         }
         $this->finish();
     }
 
+    private function drainStderr(): void
+    {
+        if (!isset($this->pipes[2]) || !is_resource($this->pipes[2])) {
+            return;
+        }
+        while (true) {
+            $chunk = @fread($this->pipes[2], 8192);
+            if (!is_string($chunk) || $chunk === '') {
+                break;
+            }
+            $this->stderr .= $chunk;
+            if (strlen($this->stderr) > self::STDERR_MAX_BYTES) {
+                $this->stderr = substr($this->stderr, -self::STDERR_MAX_BYTES);
+            }
+        }
+    }
+
+    private function sanitizeStderr(string $stderr): string
+    {
+        $stderr = trim($stderr);
+        if ($stderr === '') {
+            return '';
+        }
+        $keyName = $this->session->options->keyName($this->session->model);
+        foreach ([$keyName, 'DEEPSEEK_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'] as $var) {
+            $secret = getenv($var);
+            if (is_string($secret) && $secret !== '') {
+                $stderr = str_replace($secret, '[redacted]', $stderr);
+            }
+        }
+        $stderr = (string) preg_replace('#\bBearer\s+[A-Za-z0-9._~+/-]+=*#i', 'Bearer [redacted]', $stderr);
+        $stderr = (string) preg_replace('~\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?\b~', '[redacted]', $stderr);
+        $stderr = (string) preg_replace('~\b(?:sk|cr)[-_][A-Za-z0-9_-]{12,}\b~', '[redacted]', $stderr);
+
+        return mb_strimwidth($stderr, 0, 1500, '…');
+    }
+
     private function deliver(array $event): void
     {
         $this->session->record($event);
+        if ($this->lock !== null
+            && ($this->session->sdkId !== null || $this->session->snapshot !== null)
+            && in_array($event['type'], ['session', 'tool_result', 'text'], true)
+            && ($event['type'] === 'session' || microtime(true) - $this->lastSavedAt >= self::SAVE_INTERVAL_SECONDS)) {
+            try {
+                $this->session->save();
+                $this->lastSavedAt = microtime(true);
+            } catch (\Throwable) {
+                // Authoritative save happens in finish().
+            }
+        }
         ($this->receive)($event);
     }
 
@@ -157,13 +252,31 @@ final class Run
     {
         EventLoop::cancel($this->watcher);
         $this->watcher = null;
-        foreach ($this->pipes as $pipe) {
-            fclose($pipe);
+        $this->drainStderr();
+        $finalStatus = proc_get_status($this->process);
+        if (!$finalStatus['running'] && $this->exitCode === null) {
+            $this->exitCode = !empty($finalStatus['signaled'])
+                ? 128 + (int) ($finalStatus['termsig'] ?? 0)
+                : (int) ($finalStatus['exitcode'] ?? -1);
         }
-        $status = proc_close($this->process);
-        $event = $this->cancelledAt !== null
-            ? ['type' => 'cancelled']
-            : ($this->terminal ?? ['type' => 'error', 'text' => "PHP worker exited without a reply ($status)."]);
+        foreach ($this->pipes as $pipe) {
+            if (is_resource($pipe)) {
+                fclose($pipe);
+            }
+        }
+        $closed = proc_close($this->process);
+        $status = ($this->exitCode !== null && $this->exitCode >= 0) ? $this->exitCode : $closed;
+        if ($this->terminal !== null) {
+            $event = $this->terminal;
+        } elseif ($this->cancelledAt !== null) {
+            $event = ['type' => 'cancelled'];
+        } else {
+            $detail = $this->sanitizeStderr($this->stderr);
+            $event = [
+                'type' => 'error',
+                'text' => "PHP worker exited without a reply ($status).".($detail !== '' ? "\n".$detail : ''),
+            ];
+        }
         // A failed first request can leave an SDK history containing only the prompt.
         if ($event['type'] === 'error' && $this->session->updated === '' && $this->session->snapshot === null && !$this->hasOutput) {
             $this->session->sdkId = null;

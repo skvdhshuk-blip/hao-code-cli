@@ -7,11 +7,13 @@ namespace HaoCodeCli\Acp;
 use HaoCodeCli\Options;
 use HaoCodeCli\Runtime\Run;
 use HaoCodeCli\Runtime\Session;
+use HaoCodeCli\Runtime\StreamWriter;
 use Revolt\EventLoop;
 
 /** Line-delimited JSON-RPC. A pending prompt never blocks cancel or permission replies. */
 final class Server
 {
+    private const MAX_LINE_BYTES = 33_554_432;
     private bool $initialized = false;
     private string $buffer = '';
     private bool $closing = false;
@@ -21,6 +23,10 @@ final class Server
     private array $runs = [];
     private array $permissions = [];
     private array $activeTools = [];
+    /** @var array<string, array{mode?: string, model?: string, thinking?: string}> */
+    private array $pendingConfig = [];
+    /** @var array<string, true> */
+    private array $initialConfig = [];
 
     private const COMMANDS = [
         'doctor' => 'Check the model environment offline without showing credentials',
@@ -52,7 +58,7 @@ final class Server
                     $this->line($line);
                 }
             }
-            if (strlen($this->buffer) > 8388608) {
+            if (strlen($this->buffer) > self::MAX_LINE_BYTES) {
                 $this->error(null, -32600, 'Message too large.');
                 EventLoop::cancel($watcher);
                 $this->shutdown();
@@ -101,8 +107,10 @@ final class Server
                 unset($this->permissions[$id]);
                 $outcome = $rpc['result']['outcome'] ?? null;
                 $allow = ($outcome['outcome'] ?? '') === 'selected' && ($outcome['optionId'] ?? '') === 'allow_once';
-                $this->runs[$sid]->decide($action, $allow);
-                if (!$allow) {
+                if (isset($this->runs[$sid])) {
+                    $this->runs[$sid]->decide($action, $allow);
+                }
+                if (!$allow && isset($this->activeTools[$sid][$action])) {
                     $this->completeTool($sid, ['id' => $action, 'error' => true, 'output' => 'Permission declined.']);
                 }
             } elseif (!array_key_exists('result', $rpc) && !array_key_exists('error', $rpc)) {
@@ -150,11 +158,18 @@ final class Server
                 } elseif ($method === 'session/close') {
                     if (isset($this->runs[$sid])) {
                         $this->runs[$sid]->close();
+                        unset($this->runs[$sid]);
                     }
-                    unset($this->sessions[$sid]);
+                    $this->clearPermissions($sid);
+                    $this->interruptTools($sid);
+                    unset($this->pendingConfig[$sid], $this->initialConfig[$sid], $this->sessions[$sid]);
                     $this->reply($id, []);
                 } elseif (isset($this->runs[$sid])) {
-                    $this->error($id, -32000, 'Session is busy. Cancel the current turn first.');
+                    if ($method === 'session/prompt') {
+                        $this->error($id, -32000, 'Session is busy. Cancel the current turn first.');
+                    } else {
+                        $this->configure($id, $this->sessions[$sid], $method, $params, defer: true);
+                    }
                 } elseif ($method === 'session/prompt') {
                     $this->prompt($id, $this->sessions[$sid], Protocol::prompt($params['prompt'] ?? null));
                 } else {
@@ -181,17 +196,22 @@ final class Server
 
     private function open(string|int $id, string $method, array $params): void
     {
-        if (!empty($params['mcpServers'])) {
-            throw new \InvalidArgumentException('External MCP servers are not supported. In Paseo set options.supportsMcpServers to false.');
-        }
+        $this->options->reloadConfig();
+        $mcpServers = Protocol::mcpServers($params['mcpServers'] ?? []);
         $cwd = $this->directory($params);
         $sid = $method === 'session/new' ? null : ($params['sessionId'] ?? '');
         if ($sid !== null && (!is_string($sid) || !preg_match('/^[a-f0-9]{24}$/D', $sid) || isset($this->runs[$sid]))) {
             throw new \InvalidArgumentException('Invalid or busy session.');
         }
         $session = Session::open($this->options, $cwd, $sid);
+        $session->mcpServers = $mcpServers;
+        $meta = $params['_meta'] ?? null;
+        if (is_array($meta) && is_string($meta['systemPrompt'] ?? null) && trim($meta['systemPrompt']) !== '') {
+            $session->systemPrompt = trim($meta['systemPrompt']);
+        }
         $this->sessions[$session->id] = $session;
         $sid = $session->id;
+        $this->initialConfig[$sid] = true;
         if ($method === 'session/load') {
             foreach ($session->history as $event) {
                 $this->event($sid, $event, true);
@@ -210,29 +230,89 @@ final class Server
         $this->update($sid, ['sessionUpdate' => 'available_commands_update', 'availableCommands' => $commands]);
     }
 
-    private function configure(string|int $id, Session $session, string $method, array $params): void
+    private function configure(string|int $id, Session $session, string $method, array $params, bool $defer = false): void
     {
+        $this->options->reloadConfig();
         [$key, $value] = match ($method) {
             'session/set_mode' => ['mode', $params['modeId'] ?? null],
             'session/set_model' => ['model', $params['modelId'] ?? null],
             default => [$params['configId'] ?? '', $params['value'] ?? null],
         };
+        $resolved = null;
         if ($key === 'mode' && is_string($value) && isset(Options::MODES[$value])) {
-            $session->mode = $value;
-            $this->update($session->id, ['sessionUpdate' => 'current_mode_update', 'currentModeId' => $value]);
-        } elseif ($key === 'model' && in_array($value, $this->options->models(), true)) {
-            $session->model = $value;
+            $resolved = $value;
+        } elseif ($key === 'model' && is_string($value) && trim($value) !== '') {
+            $candidates = array_values(array_unique([...$this->options->models(), $session->model]));
+            if (in_array($value, $candidates, true)) {
+                $resolved = $value;
+            } else {
+                foreach ($candidates as $candidate) {
+                    if (strcasecmp($candidate, $value) === 0) {
+                        $resolved = $candidate;
+                        break;
+                    }
+                }
+            }
+            if ($resolved === null && isset($this->initialConfig[$session->id])) {
+                $resolved = in_array($session->model, $this->options->models(), true)
+                    ? $session->model
+                    : $this->options->model;
+            }
+            if ($resolved === null) {
+                throw new \InvalidArgumentException("Unknown model: {$value}.");
+            }
+        } elseif ($key === 'thinking' && is_string($value)) {
+            $lower = strtolower(trim($value));
+            if (isset(Options::THINKING_LEVELS[$lower])) {
+                $resolved = $lower;
+            } else {
+                throw new \InvalidArgumentException("Unknown thinking level: {$value}.");
+            }
         } else {
             throw new \InvalidArgumentException('Unknown configuration option or value.');
         }
-        $config = ['configOptions' => Protocol::settings($session)['configOptions']];
+
+        if ($defer) {
+            $this->pendingConfig[$session->id][$key] = $resolved;
+        } else {
+            $this->applyConfigValue($session, $key, $resolved);
+        }
+        $overrides = $this->pendingConfig[$session->id] ?? [];
+        $config = ['configOptions' => Protocol::settings($session, $overrides)['configOptions']];
         $this->update($session->id, ['sessionUpdate' => 'config_option_update'] + $config);
         $this->reply($id, $method === 'session/set_config_option' ? $config : []);
+    }
+
+    private function applyConfigValue(Session $session, string $key, string $value): void
+    {
+        if ($key === 'mode') {
+            $session->mode = $value;
+            $this->update($session->id, ['sessionUpdate' => 'current_mode_update', 'currentModeId' => $value]);
+        } elseif ($key === 'model') {
+            $session->model = $value;
+        } elseif ($key === 'thinking') {
+            $session->thinking = $value;
+        }
+    }
+
+    private function flushPendingConfig(Session $session): void
+    {
+        $pending = $this->pendingConfig[$session->id] ?? [];
+        if ($pending === []) {
+            return;
+        }
+        unset($this->pendingConfig[$session->id]);
+        foreach ($pending as $key => $value) {
+            $this->applyConfigValue($session, $key, $value);
+        }
+        $this->update($session->id, ['sessionUpdate' => 'config_option_update', 'configOptions' => Protocol::settings($session)['configOptions']]);
     }
 
     private function prompt(string|int $id, Session $session, array $input): void
     {
         $sid = $session->id;
+        unset($this->initialConfig[$sid]);
+        $this->flushPendingConfig($session);
         $text = $input['text'];
         $local = match ($input['images'] ? '' : trim($text)) {
             '/doctor' => $this->options->diagnostics($session->model),
@@ -255,6 +335,7 @@ final class Server
                 unset($this->runs[$sid]);
                 $this->clearPermissions($sid);
                 $this->interruptTools($sid);
+                $this->flushPendingConfig($session);
                 if ($event['type'] === 'error') {
                     $this->error($id, -32603, $event['text']);
                     return;
@@ -363,7 +444,7 @@ final class Server
     private function send(array $message): void
     {
         $line = json_encode(['jsonrpc' => '2.0'] + $message, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)."\n";
-        if (@fwrite(STDOUT, $line) !== strlen($line)) {
+        if (!StreamWriter::writeLine(STDOUT, $line)) {
             $this->shutdown();
             exit(1);
         }

@@ -45,11 +45,11 @@
 
 ## 计划、审批和审查
 
-1. 用 `--plan` 开始只读分析，助手只能使用 `Read`、`Glob` 和 `Grep`。计划完成且没有待发消息或草稿时，终端会显示审阅菜单。按 `Ctrl+O` 阅读全文，`Home` 和 `End` 跳到开头和结尾，`Esc` 返回。
+1. 用 `--plan` 开始只读分析，助手只能使用只读/会话内工具（`Read`、`Glob`、`Grep`、`BashOutput`、`Skill`、`TodoWrite`、`WebFetch`、`WebSearch`）；`/review` 保持仅限本地 `Read`、`Glob`、`Grep`。计划完成且没有待发消息或草稿时，终端会显示审阅菜单。按 `Ctrl+O` 阅读全文，`Home` 和 `End` 跳到开头和结尾，`Esc` 返回。
 2. 选择「确认实施」后，当前会话切换到 `ask` 模式。审批时可以查看路径、修改内容和命令，用 `PgUp` 和 `PgDn` 翻页。按 `Y` 仅允许这一次，按 `N` 拒绝，默认选中拒绝。中断后，已经完成的修改会保留。详见[工具权限](../README.zh-CN.md#工具权限)。
 3. 用 `/review [关注点]` 检查本地改动。CLI 分别从 `git diff --cached` 和 `git diff` 读取最多 32 KiB 差异，未跟踪文件不包含在内。差异被截断时，助手仍可以读取和搜索相关文件。
 
-`--max-turns N` 默认限制每次任务的常规轮数为 50。`/goal 任务` 会额外请求模型自检一次，即使设置 `--max-turns 1` 也可能调用两次模型。终端实时显示工具活动，正文展示最终答案。`/context` 中的 `self_reviewed` 只表示模型完成了自检，实际效果还要用测试验证。
+`--max-turns N`（或 `HAOCODE_MAX_TURNS` / `config.json` 中的 `max_turns`）默认限制每次任务的常规轮数为 200，设为 `0` 表示不限制（worker 内上限 10,000）。`/goal 任务` 在未显式指定 `--max-turns` 或 `HAOCODE_MAX_TURNS` 时默认至少 500 轮，并会额外请求模型自检一次；中间草稿会以 `thinking` 事件实时流式输出，避免黑盒等待或重复展示最终正文。`/context` 中的 `self_reviewed` 只表示模型完成了自检，实际效果还要用测试验证。
 
 ## 脚本调用
 
@@ -87,7 +87,7 @@ hao exec -c "如果要备份会话，需要保留哪些文件？"
 
 ## 模型与凭据
 
-新建会话时，命令行参数优先于环境变量，其次是用户目录中的 `~/.hao-code-cli/config.json`。配置文件只保存偏好，密钥另存。以下示例选用 OpenAI Responses。
+新建会话时，命令行参数优先于环境变量，其次是用户目录中的 `~/.hao-code-cli/config.json`。配置文件只保存偏好，密钥另存。CLI 不会混用 SDK 的 `~/.haocode/settings.json` 中的凭据；执行 `hao doctor` 可查看当前生效的配置路径、模型路由及已安装的 `sk-wang/hao-code` / `sk-wang/hao-ai` 版本。以下示例选用 OpenAI Responses。
 
 ```json
 {
@@ -102,7 +102,8 @@ hao exec -c "如果要备份会话，需要保留哪些文件？"
 | `-m`、`--model` 或 `HAOCODE_MODEL` | 指定模型 ID。用户配置中的模型只对匹配的提供商生效 |
 | `HAOCODE_MODELS` | 用英文逗号分隔，向终端和 ACP 的模型菜单添加选项 |
 | `HAOCODE_API_BASE_URL` | 为 Anthropic、OpenAI 或兼容网关指定可信的 API 根地址 |
-| `config.json` 中的 `models` | 可选的模型级 `provider`、`base_url` 和 `api_key_env`，用于在同一个模型菜单里混用多个接口 |
+| `HAOCODE_MAX_TURNS` | 覆盖单次运行默认轮数上限（默认 `200`，`0` 表示不限制） |
+| `config.json` 中的 `models` | 可选的模型级 `provider`、`base_url`、`api_key_env`、`context_window`、`max_tokens` 与 `thinking`（`off`/`low`/`medium`/`high`/`max` 或布尔值），用于在同一个模型菜单里混用多个接口；常驻 ACP 服务会在文件修改后自动热加载 |
 
 未指定提供商时，CLI 依次检查 Anthropic、OpenAI 和 DeepSeek 的环境密钥，找不到时默认选择 Anthropic。Anthropic、OpenAI 和 DeepSeek 的默认模型分别是 `claude-sonnet-4-6`、`gpt-5.4` 和 `deepseek-flash`。使用同一提供商续聊时，可以用 `--model` 覆盖会话记录的模型。
 
@@ -141,7 +142,7 @@ macOS 用户可以在个人配置里增加 `"deepseekKeychain": true`。在「�
 | 审批 | `session/request_permission` 支持允许一次或拒绝一次 |
 | 配置 | `session/set_config_option`、`session/set_mode`、`session/set_model` |
 
-消息支持文字、资源链接、内嵌文本和 Base64 图片。每条消息请控制在 8 MiB 以内，PNG、JPEG、GIF 和 WebP 图片在编码前每张最大 5 MiB。暂不支持音频、外部 MCP 服务器以及委派客户端操作文件或终端。可用命令包括 `/doctor`、`/model`、`/permission`、`/context`、`/review` 和 `/goal`。
+消息支持文字、资源链接、内嵌文本和 Base64 图片。每条消息请控制在 32 MiB 以内，PNG、JPEG、GIF 和 WebP 图片在编码前每张最大 5 MiB。`session/set_config_option` 额外暴露 `thinking`（`thought_level`）选项；运行期间收到的配置变更会排队到下一轮生效。ACP 传入的 `mcpServers`（`stdio`/`http`/`sse`）与 `_meta.systemPrompt` 会透传给 SDK（内联 `mcpServers` 需要支持该字段的 `sk-wang/hao-code` 版本）。暂不支持音频以及委派客户端操作文件或终端。可用命令包括 `/doctor`、`/model`、`/permission`、`/context`、`/review` 和 `/goal`。
 
 ## Paseo
 

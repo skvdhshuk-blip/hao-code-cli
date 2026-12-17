@@ -51,7 +51,9 @@ in memory. Its replies stay out of the main transcript and session list.
 
 ## Plans, approvals and reviews
 
-1. Start in `--plan` to allow only `Read`, `Glob` and `Grep`. When a plan
+1. Start in `--plan` to allow only read-only and session-safe tools (`Read`,
+   `Glob`, `Grep`, `BashOutput`, `Skill`, `TodoWrite`, `WebFetch`, `WebSearch`).
+   `/review` stays restricted to local `Read`, `Glob`, and `Grep`. When a plan
    finishes with no pending draft or queued input, the terminal offers to
    keep it, revise it or implement it. Press `Ctrl+O` to read the full plan,
    `Home` or `End` to jump and `Esc` to return.
@@ -63,9 +65,12 @@ in memory. Its replies stay out of the main transcript and session list.
    each from `git diff --cached` and `git diff`. Untracked files are excluded.
    The review can read and search files even when the diff is truncated.
 
-`--max-turns N` defaults to 50 regular turns per request. `/goal task` asks
-the model to check its own work once more, even with `--max-turns 1`.
-The terminal streams tool activity and displays the final answer. A
+`--max-turns N` (or `HAOCODE_MAX_TURNS` / `max_turns` in `config.json`) defaults
+to 200 regular turns per request; pass `0` for effectively unlimited (capped at
+10,000 inside the worker). `/goal task` defaults to at least 500 turns unless
+`--max-turns` or `HAOCODE_MAX_TURNS` is set explicitly, and asks the model to
+check its own work once more. Intermediate `/goal` drafts stream as `thinking`
+events so clients show live progress without duplicating the final answer. A
 `self_reviewed` status in `/context` records this check. Run the relevant
 tests to verify the outcome.
 
@@ -124,7 +129,10 @@ These sessions keep a local conversation snapshot and are excluded from ACP.
 
 For a new chat, command-line flags take precedence over environment variables,
 then user preferences in `~/.hao-code-cli/config.json`. Keep credentials out of
-this file. To use OpenAI Responses by default, save a profile like this.
+this file. The CLI does not mix credentials from the SDK's
+`~/.haocode/settings.json`; run `hao doctor` to inspect active config paths,
+model routing and installed `sk-wang/hao-code` / `sk-wang/hao-ai` versions. To
+use OpenAI Responses by default, save a profile like this.
 
 ```json
 {
@@ -139,7 +147,8 @@ this file. To use OpenAI Responses by default, save a profile like this.
 | `-m`, `--model` or `HAOCODE_MODEL` | Select a model ID. Saved model preferences apply only to the matching provider |
 | `HAOCODE_MODELS` | Comma-separated IDs to add to the terminal and ACP model menus |
 | `HAOCODE_API_BASE_URL` | Trusted API root for Anthropic, OpenAI or a compatible gateway |
-| `models` in `config.json` | Optional per-model `provider`, `base_url` and `api_key_env` for mixing providers in one model menu |
+| `HAOCODE_MAX_TURNS` | Override default turns per run (`200`; `0` = unlimited) |
+| `models` in `config.json` | Optional per-model `provider`, `base_url`, `api_key_env`, `context_window`, `max_tokens` and `thinking` (`off`/`low`/`medium`/`high`/`max` or boolean) for mixing providers in one model menu. Long-lived ACP servers reload `config.json` automatically when modified |
 
 With no provider preference, the first available key wins in the order
 Anthropic, OpenAI, DeepSeek. The fallback is Anthropic. The CLI defaults to
@@ -197,10 +206,14 @@ first, then `session/new` with an absolute `cwd` and `mcpServers: []`.
 | Configuration | `session/set_config_option`, `session/set_mode`, `session/set_model` |
 
 Prompts can include text, resource links, embedded text or Base64 images.
-Keep each message under 8 MiB. PNG, JPEG, GIF and WebP images can be up
-to 5 MiB each before encoding. Audio, external MCP servers and delegating
-file or terminal operations to the client are unsupported. Available chat
-commands include `/doctor`, `/model`, `/permission`, `/context`, `/review` and `/goal`.
+Keep each message under 32 MiB. PNG, JPEG, GIF and WebP images can be up
+to 5 MiB each before encoding. `session/set_config_option` also exposes a
+`thinking` (`thought_level`) selector, and config changes sent while a turn is
+running are queued for the next turn. ACP `mcpServers` entries (`stdio`, `http`,
+`sse`) and `_meta.systemPrompt` are forwarded to the SDK (inline `mcpServers`
+requires `sk-wang/hao-code` with inline MCP support). Audio and delegating file
+or terminal operations to the client are unsupported. Available chat commands
+include `/doctor`, `/model`, `/permission`, `/context`, `/review` and `/goal`.
 
 ## Paseo
 

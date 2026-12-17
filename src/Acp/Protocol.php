@@ -19,6 +19,7 @@ final class Protocol
             'agentInfo' => ['name' => 'hao-code', 'title' => 'Hao Code', 'version' => Application::VERSION],
             'agentCapabilities' => [
                 'loadSession' => true,
+                'mcpCapabilities' => ['http' => true, 'sse' => true],
                 'sessionCapabilities' => ['list' => (object) [], 'resume' => (object) [], 'close' => (object) []],
                 'promptCapabilities' => ['embeddedContext' => true, 'image' => true, 'audio' => false],
             ],
@@ -26,27 +27,89 @@ final class Protocol
         ];
     }
 
-    public static function settings(Session $session): array
+    /** @param array{mode?: string, model?: string, thinking?: string} $overrides */
+    public static function settings(Session $session, array $overrides = []): array
     {
+        $currentMode = $overrides['mode'] ?? $session->mode;
+        $currentModel = $overrides['model'] ?? $session->model;
+        $currentThinking = $overrides['thinking'] ?? $session->thinking;
         $modes = $models = [];
-        $modeOptions = $modelOptions = [];
+        $modeOptions = $modelOptions = $thinkingOptions = [];
         foreach (Options::MODES as $id => $description) {
             $name = ucfirst($id);
             $modes[] = compact('id', 'name', 'description');
             $modeOptions[] = ['value' => $id, 'name' => $name, 'description' => $description];
         }
-        foreach (array_unique([...$session->options->models(), $session->model]) as $model) {
+        foreach (array_unique([...$session->options->models(), $currentModel]) as $model) {
             $models[] = ['modelId' => $model, 'name' => $model];
             $modelOptions[] = ['value' => $model, 'name' => $model];
         }
+        foreach (Options::THINKING_LEVELS as $value => $spec) {
+            $thinkingOptions[] = ['value' => $value, 'name' => $spec['name'], 'description' => $spec['description']];
+        }
         return [
-            'modes' => ['currentModeId' => $session->mode, 'availableModes' => $modes],
-            'models' => ['currentModelId' => $session->model, 'availableModels' => $models],
+            'modes' => ['currentModeId' => $currentMode, 'availableModes' => $modes],
+            'models' => ['currentModelId' => $currentModel, 'availableModels' => $models],
             'configOptions' => [
-                ['id' => 'mode', 'category' => 'mode', 'type' => 'select', 'name' => 'Permissions', 'currentValue' => $session->mode, 'options' => $modeOptions],
-                ['id' => 'model', 'category' => 'model', 'type' => 'select', 'name' => 'Model', 'currentValue' => $session->model, 'options' => $modelOptions],
+                ['id' => 'mode', 'category' => 'mode', 'type' => 'select', 'name' => 'Permissions', 'currentValue' => $currentMode, 'options' => $modeOptions],
+                ['id' => 'model', 'category' => 'model', 'type' => 'select', 'name' => 'Model', 'currentValue' => $currentModel, 'options' => $modelOptions],
+                ['id' => 'thinking', 'category' => 'thought_level', 'type' => 'select', 'name' => 'Thinking', 'currentValue' => $currentThinking, 'options' => $thinkingOptions],
             ],
         ];
+    }
+
+    /**
+     * Normalize ACP mcpServers entries into the SDK's keyed server map.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    public static function mcpServers(mixed $raw): array
+    {
+        if ($raw === null || $raw === []) {
+            return [];
+        }
+        if (!is_array($raw)) {
+            throw new \InvalidArgumentException('mcpServers must be an array.');
+        }
+        $pairs = static function (mixed $items): array {
+            if (!is_array($items)) {
+                return [];
+            }
+            $map = [];
+            foreach ($items as $k => $v) {
+                if (is_array($v) && is_string($v['name'] ?? null) && is_string($v['value'] ?? null)) {
+                    $map[$v['name']] = $v['value'];
+                } elseif (is_string($k) && is_string($v)) {
+                    $map[$k] = $v;
+                }
+            }
+            return $map;
+        };
+        $servers = [];
+        foreach ($raw as $entry) {
+            if (!is_array($entry) || !is_string($entry['name'] ?? null) || trim($entry['name']) === '') {
+                continue;
+            }
+            $name = trim($entry['name']);
+            if (is_string($entry['command'] ?? null) && trim($entry['command']) !== '') {
+                $servers[$name] = [
+                    'transport' => 'stdio',
+                    'command' => $entry['command'],
+                    'args' => array_values(array_filter(is_array($entry['args'] ?? null) ? $entry['args'] : [], 'is_string')),
+                    'env' => $pairs($entry['env'] ?? []),
+                    'enabled' => true,
+                ];
+            } elseif (is_string($entry['url'] ?? null) && trim($entry['url']) !== '') {
+                $type = is_string($entry['type'] ?? null) ? strtolower(trim($entry['type'])) : 'http';
+                $servers[$name] = [
+                    'transport' => in_array($type, ['http', 'sse'], true) ? $type : 'http',
+                    'url' => $entry['url'],
+                    'headers' => $pairs($entry['headers'] ?? []),
+                    'enabled' => true,
+                ];
+            }
+        }
+        return $servers;
     }
 
     /** @return array{text:string, images:list<array>} */
@@ -109,8 +172,10 @@ final class Protocol
             'kind' => match ($name) {
                 'Read' => 'read',
                 'Glob', 'Grep' => 'search',
-                'Bash' => 'execute',
+                'Bash', 'BashOutput' => 'execute',
                 'Write', 'Edit', 'apply_patch' => 'edit',
+                'WebFetch', 'WebSearch' => 'fetch',
+                'TodoWrite' => 'think',
                 default => 'other',
             },
             'rawInput' => (object) $input,

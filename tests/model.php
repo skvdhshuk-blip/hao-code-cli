@@ -13,10 +13,13 @@ $messages = $body['messages'];
 $last = $messages[array_key_last($messages)]['content'];
 $last = is_array($last) ? $last[array_key_last($last)] : ['type' => 'text', 'text' => $last];
 $id = bin2hex(random_bytes(5));
-$useTool = ($last['text'] ?? '') === 'write';
-$block = $useTool
-    ? ['type' => 'tool_use', 'id' => 'write-'.$id, 'name' => 'Write', 'input' => ['file_path' => 'result.txt', 'content' => '已确认']]
-    : ['type' => 'text', 'text' => ''];
+$promptText = $last['text'] ?? '';
+$useTool = in_array($promptText, ['write', 'bg'], true);
+$block = match (true) {
+    $promptText === 'write' => ['type' => 'tool_use', 'id' => 'write-'.$id, 'name' => 'Write', 'input' => ['file_path' => 'result.txt', 'content' => '已确认']],
+    $promptText === 'bg' => ['type' => 'tool_use', 'id' => 'bg-'.$id, 'name' => 'Bash', 'input' => ['command' => 'sleep 5 >/dev/null 2>&1 & echo bg-started']],
+    default => ['type' => 'text', 'text' => ''],
+};
 header('Content-Type: text/event-stream');
 function sendEvent(string $name, array $data): void
 {
@@ -33,6 +36,8 @@ if (!$useTool) {
         'second' => 'messages='.count($messages),
         'tool_result' => 'tool result',
         'image' => $last['source']['media_type'],
+        'sys' => str_contains(json_encode($body['system'] ?? ''), 'Be terse.') ? 'sys-ok' : 'sys-missing',
+        'big' => str_repeat('Z', 300000),
         default => str_contains($last['text'] ?? '', '# Goal check') ? 'reviewed' : '你好',
     };
     foreach ([$response, ' ✓'] as $chunk) {

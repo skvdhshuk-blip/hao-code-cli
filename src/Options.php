@@ -18,15 +18,27 @@ final class Options
     public string $provider;
     public string $model;
     public string $mode = 'ask';
-    public int $maxTurns = 50;
+    public int $maxTurns = 200;
+    public bool $explicitMaxTurns = false;
     public ?string $session = null;
     public bool $json = false;
     public bool $explicitModel = false;
     public bool $explicitMode = false;
     public bool $lightweight = false;
     public readonly bool $deepseekKeychain;
-    /** @var array<string, array{provider: string|null, base_url: string|null, api_key_env: string|null}> */
+    private ?string $configPath = null;
+    private string $configSignature = '';
+    /** @var array<string, array{provider: string|null, base_url: string|null, api_key_env: string|null, context_window: int|null, max_tokens: int|null, thinking: string|bool|null}> */
     private array $modelConnections = [];
+
+    public const THINKING_LEVELS = [
+        'default' => ['name' => 'Default', 'description' => 'Use the provider or model default', 'enabled' => null, 'budget' => null],
+        'off' => ['name' => 'Off', 'description' => 'Disable extended thinking', 'enabled' => false, 'budget' => null],
+        'low' => ['name' => 'Low', 'description' => 'Brief reasoning (2,048 tokens)', 'enabled' => true, 'budget' => 2048],
+        'medium' => ['name' => 'Medium', 'description' => 'Balanced reasoning (8,192 tokens)', 'enabled' => true, 'budget' => 8192],
+        'high' => ['name' => 'High', 'description' => 'Deep reasoning (16,384 tokens)', 'enabled' => true, 'budget' => 16384],
+        'max' => ['name' => 'Max', 'description' => 'Maximum reasoning (32,768 tokens)', 'enabled' => true, 'budget' => 32768],
+    ];
 
     public function __construct(array $argv)
     {
@@ -34,6 +46,8 @@ final class Options
         $config = [];
         if (getenv('HAOCODE_CLI_HOME') || getenv('HOME')) {
             $path = Session::home().'/config.json';
+            $this->configPath = $path;
+            $this->configSignature = $this->fileSignature($path);
             if (is_file($path)) {
                 $config = json_decode((string) file_get_contents($path), true, 32, JSON_THROW_ON_ERROR);
             }
@@ -45,6 +59,15 @@ final class Options
             default => 'anthropic',
         });
         $this->modelConnections = $this->loadModelConnections($config);
+        $configuredTurns = $config['max_turns'] ?? $config['maxTurns'] ?? null;
+        if (is_int($configuredTurns) && $configuredTurns >= 0) {
+            $this->maxTurns = $configuredTurns;
+        }
+        $envTurns = getenv('HAOCODE_MAX_TURNS');
+        if ($envTurns !== false && trim($envTurns) !== '' && ctype_digit(trim($envTurns))) {
+            $this->maxTurns = (int) trim($envTurns);
+            $this->explicitMaxTurns = true;
+        }
         if (in_array($argv[0] ?? '', ['exec', 'acp', 'chat', 'paseo', 'doctor', 'help', 'version'], true)) {
             $this->command = array_shift($argv);
         }
@@ -82,10 +105,11 @@ final class Options
                 case '--image': $this->images[] = $value; break;
                 case '--model': case '-m': $this->model = $value; $this->explicitModel = true; break;
                 case '--max-turns':
-                    if (!ctype_digit($value) || (int) $value < 1) {
-                        throw new \InvalidArgumentException('--max-turns must be a positive integer.');
+                    if (!ctype_digit($value)) {
+                        throw new \InvalidArgumentException('--max-turns must be a non-negative integer (0 = unlimited).');
                     }
                     $this->maxTurns = (int) $value;
+                    $this->explicitMaxTurns = true;
                     break;
                 case '--permission': case '--plan':
                     $this->mode = $key === '--plan' ? 'plan' : $value;
@@ -163,33 +187,115 @@ final class Options
         $key = $this->keyName($model);
         $baseUrl = $connection['base_url'] ?? getenv('HAOCODE_API_BASE_URL') ?: null;
 
-        return implode("\n", [
-            'Hao Code CLI '.Application::VERSION.' · PHP '.PHP_VERSION,
-            $connection['provider'].' · '.($model ?? $this->model),
+        $versions = [];
+        if (class_exists(\Composer\InstalledVersions::class)) {
+            foreach (['sk-wang/hao-code', 'sk-wang/hao-ai'] as $pkg) {
+                if (\Composer\InstalledVersions::isInstalled($pkg)) {
+                    $versions[] = $pkg.' '.\Composer\InstalledVersions::getPrettyVersion($pkg);
+                }
+            }
+        }
+        $configNote = $this->configPath !== null
+            ? $this->configPath.'  '.(is_file($this->configPath) ? '已加载' : '未创建')
+            : '未设置 HOME/HAOCODE_CLI_HOME';
+        $turnsNote = $this->maxTurns === 0 ? 'unlimited' : (string) $this->maxTurns;
+        $lines = [
+            'Hao Code CLI '.Application::VERSION.' · PHP '.PHP_VERSION.($versions ? ' · '.implode(' · ', $versions) : ''),
+            $connection['provider'].' · '.($model ?? $this->model).' · max_turns '.$turnsNote,
             $key.'  '.(getenv($key) ? '已设置' : ($this->hasKey($model) ? 'macOS 钥匙串' : '未设置')),
             $connection['provider'] === 'deepseek' ? 'DeepSeek  '.DeepSeek::BASE_URL
                 : 'HAOCODE_API_BASE_URL  '.($baseUrl !== null ? '自定义地址' : '默认地址'),
+            'CLI config  '.$configNote.' (SDK ~/.haocode/settings.json 凭据不混入 CLI)',
             'proc_open  '.(function_exists('proc_open') ? '可用' : '不可用'),
-            '仅检查本机配置，未向模型发送请求。',
-        ]);
+        ];
+        if ($this->modelConnections !== []) {
+            $routes = [];
+            foreach ($this->modelConnections as $id => $entry) {
+                $routes[] = $id.' → '.($entry['provider'] ?? $this->provider);
+            }
+            $lines[] = 'Models  '.implode(', ', $routes);
+        }
+        $lines[] = '仅检查本机配置，未向模型发送请求。';
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Re-read config.json if its mtime/size changed so long-lived ACP servers
+     * pick up added/updated models without a restart. Invalid JSON is ignored.
+     */
+    public function reloadConfig(): void
+    {
+        if ($this->configPath === null) {
+            return;
+        }
+        $signature = $this->fileSignature($this->configPath);
+        if ($signature === $this->configSignature) {
+            return;
+        }
+        $config = [];
+        if (is_file($this->configPath)) {
+            $raw = @file_get_contents($this->configPath);
+            if ($raw === false) {
+                return;
+            }
+            try {
+                $decoded = json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
+                if (is_array($decoded)) {
+                    $config = $decoded;
+                }
+            } catch (\JsonException) {
+                return;
+            }
+        }
+        $this->configSignature = $signature;
+        $this->modelConnections = $this->loadModelConnections($config);
+        if (!$this->explicitMaxTurns) {
+            $configuredTurns = $config['max_turns'] ?? $config['maxTurns'] ?? null;
+            if (is_int($configuredTurns) && $configuredTurns >= 0) {
+                $this->maxTurns = $configuredTurns;
+            }
+        }
+    }
+
+    private function fileSignature(string $path): string
+    {
+        clearstatcache(true, $path);
+        if (!is_file($path)) {
+            return 'missing';
+        }
+
+        return (@filemtime($path) ?: 0).':'.(@filesize($path) ?: 0);
     }
 
     /**
      * Provider settings resolved from a per-model user config entry, falling back
      * to the active provider, HAOCODE_API_BASE_URL, and the provider's key env.
      *
-     * @return array{provider: string, base_url: string|null, api_key_env: string|null}
+     * @return array{provider: string, base_url: string|null, api_key_env: string|null, context_window: int|null, max_tokens: int|null, thinking: string|bool|null}
      */
     public function connection(?string $model = null): array
     {
         $model ??= $this->model;
-        $entry = $this->modelConnections[$model] ?? ['provider' => null, 'base_url' => null, 'api_key_env' => null];
+        $entry = $this->modelConnections[$model] ?? null;
+        if ($entry === null) {
+            foreach ($this->modelConnections as $candidate => $values) {
+                if (strcasecmp($candidate, $model) === 0) {
+                    $entry = $values;
+                    break;
+                }
+            }
+        }
+        $entry ??= ['provider' => null, 'base_url' => null, 'api_key_env' => null, 'context_window' => null, 'max_tokens' => null, 'thinking' => null];
         $provider = $entry['provider'] ?? $this->provider;
 
         return [
             'provider' => $provider,
             'base_url' => $entry['base_url'] ?? (getenv('HAOCODE_API_BASE_URL') ?: null),
             'api_key_env' => $entry['api_key_env'],
+            'context_window' => $entry['context_window'],
+            'max_tokens' => $entry['max_tokens'],
+            'thinking' => $entry['thinking'],
         ];
     }
 
@@ -215,7 +321,7 @@ final class Options
 
     /**
      * @param array<string, mixed> $config
-     * @return array<string, array{provider: string|null, base_url: string|null, api_key_env: string|null}>
+     * @return array<string, array{provider: string|null, base_url: string|null, api_key_env: string|null, context_window: int|null, max_tokens: int|null, thinking: string|bool|null}>
      */
     private function loadModelConnections(array $config): array
     {

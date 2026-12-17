@@ -3,8 +3,7 @@
     "agents": {
         "providers": {
             "hao-code": {
-                "command": ["/absolute/path/to/hao-code-cli/bin/hao", "acp"],
-                "paseoTools": { "enabled": false }
+                "command": ["/absolute/path/to/hao-code-cli/bin/hao", "acp"]
             }
         }
     }

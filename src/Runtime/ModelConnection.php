@@ -9,7 +9,14 @@ final class ModelConnection
 {
     /**
      * @param array<string, mixed> $values
-     * @return array{provider: string|null, base_url: string|null, api_key_env: string|null}
+     * @return array{
+     *     provider: string|null,
+     *     base_url: string|null,
+     *     api_key_env: string|null,
+     *     context_window: int|null,
+     *     max_tokens: int|null,
+     *     thinking: string|bool|null
+     * }
      */
     public static function normalize(array $values): array
     {
@@ -20,11 +27,29 @@ final class ModelConnection
             $value = trim($value);
             return $value !== '' ? $value : null;
         };
+        $positiveInt = static function (mixed $value): ?int {
+            if (is_int($value) && $value > 0) {
+                return $value;
+            }
+            if (is_string($value) && ctype_digit(trim($value)) && (int) trim($value) > 0) {
+                return (int) trim($value);
+            }
+            return null;
+        };
+        $rawThinking = $values['thinking'] ?? null;
+        $thinking = match (true) {
+            is_bool($rawThinking) => $rawThinking,
+            is_string($rawThinking) && trim($rawThinking) !== '' => strtolower(trim($rawThinking)),
+            default => null,
+        };
 
         return [
             'provider' => $string($values['provider'] ?? null),
             'base_url' => $string($values['base_url'] ?? $values['baseUrl'] ?? null),
             'api_key_env' => $string($values['api_key_env'] ?? $values['apiKeyEnv'] ?? null),
+            'context_window' => $positiveInt($values['context_window'] ?? $values['contextWindow'] ?? null),
+            'max_tokens' => $positiveInt($values['max_tokens'] ?? $values['maxTokens'] ?? null),
+            'thinking' => $thinking,
         ];
     }
 

@@ -114,8 +114,12 @@ function acp(string $cli, array $env, string $workspace): void
         $rpc('session/set_config_option', $sid + ['configId' => 'mode', 'value' => 'plan']);
         $reply = $rpc('session/prompt', $prompt('tools'));
         $chunks = array_filter($updates, fn ($e) => $e['sessionUpdate'] === 'agent_message_chunk');
-        check(array_column(array_column($chunks, 'content'), 'text') === ['Read,Glob,Grep', ' ✓'], 'Plan exposes read tools only');
+        $planTools = explode(',', array_column(array_column($chunks, 'content'), 'text')[0] ?? '');
+        check(in_array('Read', $planTools, true) && in_array('BashOutput', $planTools, true) && in_array('Skill', $planTools, true) && in_array('TodoWrite', $planTools, true) && in_array('WebFetch', $planTools, true) && in_array('WebSearch', $planTools, true) && !in_array('Write', $planTools, true) && !in_array('Bash', $planTools, true), 'Plan exposes read/safe tools only: '.implode(',', $planTools));
         check($reply['usage']['inputTokens'] === 11 && in_array('usage_update', array_column($updates, 'sessionUpdate'), true), 'Context usage');
+        $thinkingOpt = array_values(array_filter($session['configOptions'] ?? [], fn ($o) => ($o['category'] ?? '') === 'thought_level'));
+        check(count($thinkingOpt) === 1 && ($thinkingOpt[0]['id'] ?? '') === 'thinking', 'Thinking config option exposed');
+        $rpc('session/set_config_option', $sid + ['configId' => 'thinking', 'value' => 'high']);
         $rpc('session/set_mode', $sid + ['modeId' => 'ask']);
         $rpc('session/prompt', $prompt('write'));
         check(count($requests) === 1 && !file_exists($workspace.'/result.txt'), 'Reject must prevent the write');
@@ -125,19 +129,59 @@ function acp(string $cli, array $env, string $workspace): void
         $tool = array_filter($updates, fn ($e) => ($e['toolCallId'] ?? null) === $requests[1]);
         check(array_column($tool, 'status') === ['pending', 'in_progress', 'completed'], 'Tool call identity');
         $rpc('session/close', $sid);
-        $rpc('session/load', $sid + $params);
+        $rpc('session/load', $sid + $params + ['_meta' => ['systemPrompt' => 'Be terse.']]);
         check(in_array('user_message_chunk', array_column($updates, 'sessionUpdate'), true), 'Transcript replay');
+        // Retired model during initialConfig falls back cleanly instead of throwing.
+        $rpc('session/set_config_option', $sid + ['configId' => 'model', 'value' => 'retired-model-xyz']);
+        // Case-insensitive model selection succeeds.
+        $rpc('session/set_config_option', $sid + ['configId' => 'model', 'value' => 'LOCAL-FIXTURE']);
         $send(['id' => 'live', 'method' => 'session/prompt', 'params' => $prompt('slow')]);
         do {
             $msg = $read();
             check(!isset($msg['error']), 'Slow stream');
         } while (($msg['params']['update']['sessionUpdate'] ?? '') !== 'agent_message_chunk');
+        // Config changes while busy are queued instead of rejected with Session is busy.
+        $send(['id' => 'busy-mode', 'method' => 'session/set_mode', 'params' => $sid + ['modeId' => 'plan']]);
+        $busyAck = false;
+        while (!$busyAck) {
+            $msg = $read();
+            if (($msg['id'] ?? null) === 'busy-mode') {
+                check(isset($msg['result']), 'Busy set_mode must queue cleanly: '.json_encode($msg));
+                $busyAck = true;
+            }
+        }
         $send(['method' => 'session/cancel', 'params' => $sid]);
         do {
             $msg = $read();
         } while (($msg['id'] ?? '') !== 'live');
         check($msg['result']['stopReason'] === 'cancelled', 'Non-blocking cancellation');
-        echo "OK  ACP · streaming, permissions, tool events, resume, cancellation\n";
+        // Verify queued mode took effect after turn finished.
+        $after = $rpc('session/prompt', $prompt('/permission'));
+        $afterText = implode('', array_column(array_column(array_filter($updates, fn ($e) => $e['sessionUpdate'] === 'agent_message_chunk'), 'content'), 'text'));
+        check(str_starts_with($afterText, 'plan'), 'Queued mode applied after turn: '.$afterText);
+        // Unknown model after initialConfig is rejected with a clear error.
+        $send(['id' => 'bad-model', 'method' => 'session/set_model', 'params' => $sid + ['modelId' => 'no-such-model']]);
+        do {
+            $msg = $read();
+        } while (($msg['id'] ?? '') !== 'bad-model');
+        check(isset($msg['error']) && str_contains($msg['error']['message'], 'Unknown model'), 'Unknown model rejected after open');
+        // Verify _meta.systemPrompt reached the SDK prompt.
+        $rpc('session/prompt', $prompt('sys'));
+        $sysText = implode('', array_column(array_column(array_filter($updates, fn ($e) => $e['sessionUpdate'] === 'agent_message_chunk'), 'content'), 'text'));
+        check($sysText === 'sys-ok ✓', 'systemPrompt forwarded: '.$sysText);
+        // Verify >256 KB single-line JSON-RPC payload completes cleanly via StreamWriter.
+        $rpc('session/prompt', $prompt('big'));
+        $bigText = implode('', array_column(array_column(array_filter($updates, fn ($e) => $e['sessionUpdate'] === 'agent_message_chunk'), 'content'), 'text'));
+        check(strlen($bigText) >= 300000, 'Large payload length: '.strlen($bigText));
+        // Verify /goal streams intermediate draft as agent_thought_chunk.
+        $rpc('session/prompt', $prompt('/goal hello'));
+        check(in_array('agent_thought_chunk', array_column($updates, 'sessionUpdate'), true), '/goal streams intermediate thinking');
+        // Verify detached background shell command does not hang Run waiting on FD 3 EOF.
+        $rpc('session/set_mode', $sid + ['modeId' => 'full']);
+        $bgStart = microtime(true);
+        $rpc('session/prompt', $prompt('bg'));
+        check(microtime(true) - $bgStart < 3.0, 'Detached background child must not stall turn completion');
+        echo "OK  ACP · streaming, permissions, tool events, resume, busy-queue, large payload, FD3, cancellation\n";
     } finally {
         fclose($in);
         fclose($out);
@@ -189,7 +233,47 @@ try {
         'Unconfigured model falls back to the active provider');
     putenv('HAOCODE_MODELS');
     putenv('OAUTH_GATEWAY_KEY');
-    echo "OK  Models · per-model provider, endpoint and key env\n";
+    // Config hot-reload, max_turns, model metadata, Session::open provider match, title sanitization, and MCP normalization.
+    check($routed->maxTurns === 200, 'Default maxTurns is 200');
+    putenv('HAOCODE_MAX_TURNS=0');
+    check((new Options(['acp']))->maxTurns === 0, 'HAOCODE_MAX_TURNS=0 enables unlimited');
+    putenv('HAOCODE_MAX_TURNS');
+    file_put_contents($root.'/settings/config.json', json_encode([
+        'provider' => 'deepseek',
+        'max_turns' => 300,
+        'models' => [
+            'gpt-6.1-sol' => ['provider' => 'openai', 'base_url' => 'https://gateway.example', 'api_key_env' => 'OAUTH_GATEWAY_KEY', 'context_window' => 200000, 'max_tokens' => 8192, 'thinking' => 'medium'],
+            'Hot-Model' => ['provider' => 'openai_chat'],
+        ],
+    ], JSON_THROW_ON_ERROR));
+    touch($root.'/settings/config.json', time() + 2);
+    $routed->reloadConfig();
+    check(in_array('Hot-Model', $routed->models(), true) && $routed->maxTurns === 300, 'reloadConfig picks up new models and max_turns');
+    check($routed->connection('gpt-6.1-sol')['context_window'] === 200000 && $routed->connection('gpt-6.1-sol')['max_tokens'] === 8192 && $routed->connection('gpt-6.1-sol')['thinking'] === 'medium', 'ModelConnection metadata fields');
+    check(str_contains($routed->diagnostics(), 'config.json') && str_contains($routed->diagnostics(), 'sk-wang/hao-code'), 'Diagnostics reports config path and SDK version');
+    $savedSession = new \HaoCodeCli\Runtime\Session($routed, $workspace);
+    $savedSession->sdkId = 'sdk-test';
+    $savedSession->model = 'gpt-6.1-sol';
+    $savedSession->record(['type' => 'user', 'text' => '<chat-history-summary>old</chat-history-summary> <paseo-message from="a">Fix sk-1234567890abcdef bug</paseo-message>']);
+    check($savedSession->title === 'Fix [redacted] bug', 'Title sanitization: '.$savedSession->title);
+    $savedSession->record(['type' => 'thinking', 'text' => 'hmm ']);
+    $savedSession->record(['type' => 'thinking', 'text' => 'ok']);
+    $savedSession->record(['type' => 'tool_start', 'id' => 't1', 'name' => 'Bash', 'input' => ['command' => 'sleep 5']]);
+    $savedSession->record(['type' => 'cancelled']);
+    $savedSession->save();
+    $reopened = \HaoCodeCli\Runtime\Session::open($routed, $workspace, $savedSession->id);
+    check($reopened->model === 'gpt-6.1-sol', 'Session::open preserves per-model provider match: '.$reopened->model);
+    check(array_column($reopened->history, 'type') === ['user', 'thinking', 'tool_start', 'tool_result', 'cancelled'], 'Thinking recorded and open tool closed on cancel');
+    $mcp = \HaoCodeCli\Acp\Protocol::mcpServers([
+        ['name' => 'paseo', 'type' => 'http', 'url' => 'http://127.0.0.1:1/mcp', 'headers' => [['name' => 'Authorization', 'value' => 'Bearer tok']]],
+        ['name' => 'local', 'command' => 'node', 'args' => ['s.js'], 'env' => [['name' => 'A', 'value' => '1']]],
+    ]);
+    check($mcp['paseo']['transport'] === 'http' && $mcp['paseo']['headers']['Authorization'] === 'Bearer tok' && $mcp['local']['transport'] === 'stdio' && $mcp['local']['env']['A'] === '1', 'ACP mcpServers normalization');
+    $worker = new \HaoCodeCli\Runtime\Worker();
+    (new ReflectionProperty($worker, 'activeKey'))->setValue($worker, 'custom-secret-xyz');
+    $redacted = (new ReflectionMethod($worker, 'redact'))->invoke($worker, 'Bearer custom-secret-xyz failed');
+    check($redacted === 'Bearer [redacted] failed', 'Worker::redact strips custom apiKeyEnv key');
+    echo "OK  Models · per-model routing, hot-reload, session hygiene, MCP normalization\n";
     terminal($workspace);
     $socket = stream_socket_server('tcp://127.0.0.1:0');
     $address = stream_socket_get_name($socket, false);

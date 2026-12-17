@@ -40,7 +40,7 @@ Hao Code · terminal coding agent
       --image PATH           Attach a local image (repeatable)
       --permission MODE      ask (default) | auto (allow edits) | full | plan
       --plan                 Read-only planning
-      --max-turns N          Model turns per run (default 50)
+      --max-turns N          Model turns per run (default 200; 0 = unlimited)
   -v, --version              Print the CLI version
 
 Set DEEPSEEK_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY for your provider.
@@ -52,7 +52,6 @@ HELP),
                 'extends' => 'acp', 'label' => 'Hao Code',
                 'description' => 'Hao Code CLI · PHP coding agent',
                 'command' => [dirname(__DIR__).'/bin/hao', 'acp'],
-                'options' => ['supportsMcpServers' => false],
             ]]]], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)),
             'exec' => self::execute($options),
             default => self::chat($options),
